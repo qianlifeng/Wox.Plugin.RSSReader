@@ -6,8 +6,8 @@ settings:
 
 dependencies:
   '@wox-launcher/wox-plugin':
-    specifier: ^0.0.83
-    version: 0.0.83
+    specifier: ^0.0.92
+    version: 0.0.92
   dayjs:
     specifier: ^1.11.12
     version: 1.11.12
@@ -2091,8 +2091,8 @@ packages:
     hasBin: true
     dev: true
 
-  /@wox-launcher/wox-plugin@0.0.83:
-    resolution: {integrity: sha512-x57ymo0ySJt6qaAsvikWucxv3q0Wq0fO0c812vhbZmgkyhkR0kuHJhD2FqJcUkr02Okf5hBK8UseAHla1ODzwg==}
+  /@wox-launcher/wox-plugin@0.0.92:
+    resolution: {integrity: sha512-sUPkNwdd9+iwSZ64fjOc4gDFDBils/JoXeylILoJWgosZKkRKnw8tqdX6c7e1KCaehFAQR4v15uY4ZTARY/Q/g==}
     dev: false
 
   /acorn-jsx@5.3.2(acorn@8.12.1):

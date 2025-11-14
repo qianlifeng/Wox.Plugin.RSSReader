@@ -28,7 +28,7 @@ export interface FeedItemX extends FeedItem {
 
 async function parseFeed(ctx: Context, feedUrl: string): Promise<FeedItem[]> {
   let parser = new Parser({ timeout: 5000 })
-  let feed = await parser.parseURL(feedUrl).catch((e) => {
+  let feed = await parser.parseURL(feedUrl).catch(e => {
     api.Log(ctx, "Error", `failed to parse feed: ${feedUrl}, error: ${e}`)
     return { title: "", items: [] }
   })
@@ -37,7 +37,7 @@ async function parseFeed(ctx: Context, feedUrl: string): Promise<FeedItem[]> {
   }
 
   await api.Log(ctx, "Info", `parsed feed: ${feed.title}, items: ${feed.items.length}`)
-  return feed.items.map((item) => {
+  return feed.items.map(item => {
     let feedDate = item.pubDate || ""
     //check if date is valid
     if (feedDate === "" || isNaN(new Date(feedDate).getTime())) {
@@ -83,7 +83,7 @@ async function start(ctx: Context, f: Feed[], woxAPI: PublicAPI) {
 function startSchedule() {
   // cancel previous schedules
   // schedule new schedules
-  feeds.forEach((feed) => {
+  feeds.forEach(feed => {
     // clear previous schedule
     let interval = feedIntervals.get(feed.url)
     if (interval) {
@@ -92,9 +92,12 @@ function startSchedule() {
 
     // sync immediately and then schedule the next sync
     syncFeeds(NewContext(), feed)
-    let newInterval = setInterval(async () => {
-      await syncFeeds(NewContext(), feed)
-    }, feed.refreshInterval * 60 * 1000)
+    let newInterval = setInterval(
+      async () => {
+        await syncFeeds(NewContext(), feed)
+      },
+      feed.refreshInterval * 60 * 1000
+    )
     feedIntervals.set(feed.url, newInterval)
   })
 }
@@ -103,8 +106,8 @@ async function syncFeeds(ctx: Context, feed: Feed) {
   await api.Log(ctx, "Info", `start sync feed: ${feed.title}`)
   let allItemsInFeed = feedItems.filter(item => item.feedUrl === feed.url)
   let latestFeedItems = await parseFeed(ctx, feed.url)
-  let newItems = latestFeedItems.filter((item) => {
-    return !allItemsInFeed.some((existingItem) => existingItem.link === item.link)
+  let newItems = latestFeedItems.filter(item => {
+    return !allItemsInFeed.some(existingItem => existingItem.link === item.link)
   })
   if (newItems.length === 0) {
     await api.Log(ctx, "Info", `no new items in feed: ${feed.title}`)
@@ -112,9 +115,12 @@ async function syncFeeds(ctx: Context, feed: Feed) {
   }
 
   // concat new items to existing items and sort by date desc, then keep the top N items
-  allItemsInFeed = allItemsInFeed.concat(newItems).sort((a, b) => {
-    return new Date(b.date).getTime() - new Date(a.date).getTime()
-  }).slice(0, 100)
+  allItemsInFeed = allItemsInFeed
+    .concat(newItems)
+    .sort((a, b) => {
+      return new Date(b.date).getTime() - new Date(a.date).getTime()
+    })
+    .slice(0, 100)
   feedItems = feedItems.filter(item => item.feedUrl !== feed.url).concat(allItemsInFeed)
   feedItems = feedItems.sort((a, b) => {
     return new Date(b.date).getTime() - new Date(a.date).getTime()
@@ -122,7 +128,7 @@ async function syncFeeds(ctx: Context, feed: Feed) {
 
   //remove duplicate feed items
   let feedItemsMap: Map<string, FeedItem> = new Map()
-  feedItems.forEach((item) => {
+  feedItems.forEach(item => {
     feedItemsMap.set(item.link, item)
   })
   feedItems = Array.from(feedItemsMap.values())
@@ -138,24 +144,23 @@ async function saveFeedItems(ctx: Context) {
 function getFeedItems(): FeedItemX[] {
   let allItems: FeedItemX[] = []
   let feedCount = new Map<string, number>()
-  feedItems.forEach((item) => {
-      let feed = feeds.find((f) => f.url === item.feedUrl)
-      if (feed) {
-        let count = feedCount.get(feed.url) ?? 0
-        feedCount.set(feed.url, count + 1)
+  feedItems.forEach(item => {
+    let feed = feeds.find(f => f.url === item.feedUrl)
+    if (feed) {
+      let count = feedCount.get(feed.url) ?? 0
+      feedCount.set(feed.url, count + 1)
 
-        let currentFeedCount = feedCount.get(feed.url) ?? 0
-        if (currentFeedCount > feed.maxItems) {
-          return
-        }
-
-        allItems.push({
-          ...item,
-          feed: feed
-        })
+      let currentFeedCount = feedCount.get(feed.url) ?? 0
+      if (currentFeedCount > feed.maxItems) {
+        return
       }
+
+      allItems.push({
+        ...item,
+        feed: feed
+      })
     }
-  )
+  })
 
   // sort by date desc
   allItems.sort((a, b) => {
@@ -166,7 +171,7 @@ function getFeedItems(): FeedItemX[] {
 
 async function markAsRead(ctx: Context, link: string) {
   await api.Log(ctx, "Info", `making item as read: ${link}`)
-  let item = feedItems.find((item) => item.link === link)
+  let item = feedItems.find(item => item.link === link)
   if (item) {
     if (item.isRead) {
       return
@@ -181,10 +186,10 @@ async function markAsRead(ctx: Context, link: string) {
 
 async function markAllAsReadInFeed(ctx: Context, feedUrl: string) {
   await api.Log(ctx, "Info", `marking all items as read in feed: ${feedUrl}`)
-  let itemsInFeed = feedItems.filter((item) => item.feedUrl === feedUrl)
+  let itemsInFeed = feedItems.filter(item => item.feedUrl === feedUrl)
   let unreadCount = 0
 
-  itemsInFeed.forEach((item) => {
+  itemsInFeed.forEach(item => {
     if (!item.isRead) {
       item.isRead = true
       unreadCount++
@@ -203,7 +208,7 @@ async function markAllAsRead(ctx: Context) {
   await api.Log(ctx, "Info", `marking all items as read`)
   let unreadCount = 0
 
-  feedItems.forEach((item) => {
+  feedItems.forEach(item => {
     if (!item.isRead) {
       item.isRead = true
       unreadCount++
@@ -220,7 +225,7 @@ async function markAllAsRead(ctx: Context) {
 
 async function stop(ctx: Context) {
   // clear all schedules
-  feedIntervals.forEach((interval) => {
+  feedIntervals.forEach(interval => {
     clearInterval(interval)
   })
   feedIntervals.clear()

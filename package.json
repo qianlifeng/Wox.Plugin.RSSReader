@@ -1,6 +1,6 @@
 {
   "name": "rssreader",
-  "version": "0.0.1",
+  "version": "0.0.3",
   "scripts": {
     "build": "pnpm clean && ncc build src/index.ts -o dist && babel dist --out-dir dist && cp -r images dist && cp -r plugin.json dist",
     "package": "pnpm build && cd dist && zip -r ../wox.plugin.rssreader.wox *.js *.json images",
@@ -27,7 +27,7 @@
     "typescript": "^5.5.3"
   },
   "dependencies": {
-    "@wox-launcher/wox-plugin": "^0.0.83",
+    "@wox-launcher/wox-plugin": "^0.0.92",
     "dayjs": "^1.11.12",
     "open": "^10.1.0",
     "rss-parser": "^3.13.0"

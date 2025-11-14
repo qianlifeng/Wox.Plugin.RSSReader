@@ -1,14 +1,4 @@
-import {
-  ActionContext,
-  Context,
-  NewContext,
-  Plugin,
-  PluginInitParams,
-  PublicAPI,
-  Query,
-  Result,
-  WoxImage
-} from "@wox-launcher/wox-plugin"
+import { ActionContext, Context, NewContext, Plugin, PluginInitParams, PublicAPI, Query, Result, WoxImage } from "@wox-launcher/wox-plugin"
 import { Feed, getFeedItems, markAsRead, markAllAsReadInFeed, markAllAsRead, start, stop } from "./rss"
 import open from "open"
 import dayjs from "dayjs"
@@ -27,7 +17,7 @@ export const plugin: Plugin = {
       await start(ctx, feedList, api)
     }
 
-    primaryAction = await api.GetSetting(ctx, "primaryAction") || "open"
+    primaryAction = (await api.GetSetting(ctx, "primaryAction")) || "open"
 
     await api.OnSettingChanged(ctx, async (key: string, value: string) => {
       if (key === "feeds") {
@@ -48,7 +38,7 @@ export const plugin: Plugin = {
 
   query: async (ctx: Context, query: Query): Promise<Result[]> => {
     let items = getFeedItems()
-    items = items.filter((item) => {
+    items = items.filter(item => {
       if (query.Search === "") {
         return true
       }
@@ -56,10 +46,10 @@ export const plugin: Plugin = {
       return item.title.toLowerCase().includes(query.Search.toLowerCase())
     })
 
-    const totalUnreadCount = items.filter((item) => !item.isRead).length
-    const totalReadCount = items.filter((item) => item.isRead).length
+    const totalUnreadCount = items.filter(item => !item.isRead).length
+    const totalReadCount = items.filter(item => item.isRead).length
 
-    return items.map((item) => {
+    return items.map(item => {
       //get base domain url from link
       const url = new URL(item.link)
       const domain = `${url.protocol}//${url.hostname}`
@@ -87,9 +77,8 @@ export const plugin: Plugin = {
             Action: async (actionContext: ActionContext) => {
               await open(item.link)
               await markAsRead(NewContext(), item.link)
-              await api.ChangeQuery(ctx, {
-                QueryType: "input",
-                QueryText: query.RawQuery
+              await api.RefreshQuery(ctx, {
+                PreserveSelectedIndex: true
               })
             }
           },
@@ -100,9 +89,8 @@ export const plugin: Plugin = {
             PreventHideAfterAction: true,
             Action: async (actionContext: ActionContext) => {
               await markAsRead(NewContext(), item.link)
-              await api.ChangeQuery(ctx, {
-                QueryType: "input",
-                QueryText: query.RawQuery
+              await api.RefreshQuery(ctx, {
+                PreserveSelectedIndex: true
               })
             }
           },
@@ -111,9 +99,8 @@ export const plugin: Plugin = {
             PreventHideAfterAction: true,
             Action: async () => {
               await markAllAsReadInFeed(NewContext(), item.feed.url)
-              await api.ChangeQuery(ctx, {
-                QueryType: "input",
-                QueryText: query.RawQuery
+              await api.RefreshQuery(ctx, {
+                PreserveSelectedIndex: true
               })
             }
           },
@@ -122,9 +109,8 @@ export const plugin: Plugin = {
             PreventHideAfterAction: true,
             Action: async () => {
               await markAllAsRead(NewContext())
-              await api.ChangeQuery(ctx, {
-                QueryType: "input",
-                QueryText: query.RawQuery
+              await api.RefreshQuery(ctx, {
+                PreserveSelectedIndex: true
               })
             }
           }
