@@ -5,6 +5,7 @@ import dayjs from "dayjs"
 
 let api: PublicAPI
 let primaryAction: string
+const secondaryActionHotkey = process.platform === "darwin" ? "Cmd+Enter" : "Ctrl+Enter"
 
 export const plugin: Plugin = {
   init: async (ctx: Context, initParams: PluginInitParams) => {
@@ -73,7 +74,7 @@ export const plugin: Plugin = {
           {
             Name: "Open",
             IsDefault: primaryAction === "open",
-            Hotkey: primaryAction === "open" ? "Enter" : "Cmd+Enter",
+            Hotkey: primaryAction === "open" ? "Enter" : secondaryActionHotkey,
             Action: async (actionContext: ActionContext) => {
               await open(item.link)
               await markAsRead(NewContext(), item.link)
@@ -85,7 +86,7 @@ export const plugin: Plugin = {
           {
             Name: "Mark as read",
             IsDefault: primaryAction === "mark",
-            Hotkey: primaryAction === "mark" ? "Enter" : "Cmd+Enter",
+            Hotkey: primaryAction === "mark" ? "Enter" : secondaryActionHotkey,
             PreventHideAfterAction: true,
             Action: async (actionContext: ActionContext) => {
               await markAsRead(NewContext(), item.link)
