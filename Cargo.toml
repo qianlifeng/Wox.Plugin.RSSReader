@@ -1,0 +1,18 @@
+[package]
+name = "wox-plugin-rss-reader"
+version = "1.0.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wox-plugin = { path = "../Wox/wox.plugin.rust" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

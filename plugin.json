@@ -1,36 +1,40 @@
 {
   "Id": "9575a1fc-d81b-4947-bcce-bd075f118f3e",
-  "TriggerKeywords": [
-    "rss"
-  ],
-  "Name": "RSS Reader",
-  "Description": "Read RSS feeds",
+  "TriggerKeywords": ["rss"],
+  "Name": "i18n:name",
+  "Description": "i18n:description",
   "Author": "qianlifeng",
-  "Version": "0.0.4",
-  "MinWoxVersion": "2.0.0",
-  "Runtime": "nodejs",
+  "Version": "1.0.0",
+  "MinWoxVersion": "2.5.2",
+  "Lifecycle": {
+    "Mode": "scheduled",
+    "Reason": "i18n:lifecycle_reason",
+    "IntervalSeconds": 60,
+    "Handler": "sync_feeds"
+  },
+  "Permissions": {
+    "AllowCustomNetwork": true,
+    "Capabilities": ["open_url"]
+  },
+  "Runtime": "WASM",
   "Website": "https://github.com/qianlifeng/Wox.Plugin.RSSReader",
-  "Entry": "index.js",
+  "Entry": "wox_plugin_rss_reader.wasm",
   "Icon": "relative:images/app.png",
-  "SupportedOS": [
-    "windows",
-    "linux",
-    "darwin"
-  ],
+  "SupportedOS": ["windows", "linux", "darwin"],
   "SettingDefinitions": [
     {
       "Type": "select",
       "Value": {
         "Key": "primaryAction",
-        "Label": "Primary Action",
+        "Label": "i18n:primary_action",
         "DefaultValue": "open",
         "Options": [
           {
-            "Label": "Open in browser",
+            "Label": "i18n:open_in_browser",
             "Value": "open"
           },
           {
-            "Label": "Mark as read",
+            "Label": "i18n:mark_as_read",
             "Value": "mark"
           }
         ]
@@ -40,38 +44,94 @@
       "Type": "table",
       "Value": {
         "Key": "feeds",
-        "Title": "RSS Feeds",
+        "Title": "i18n:feeds_title",
         "Columns": [
           {
             "Key": "title",
-            "Label": "Title",
-            "Tooltip": "Feed title",
-            "Width": 100,
+            "Label": "i18n:col_title",
+            "Tooltip": "i18n:col_title_tooltip",
+            "Width": 120,
             "Type": "text"
           },
           {
             "Key": "url",
-            "Label": "URL",
-            "Tooltip": "RSS feed URL",
-            "Width": 100,
+            "Label": "i18n:col_url",
+            "Tooltip": "i18n:col_url_tooltip",
+            "Width": 220,
             "Type": "text"
           },
           {
             "Key": "refreshInterval",
-            "Label": "Interval",
-            "Tooltip": "Refresh interval in minutes",
-            "Width": 60,
+            "Label": "i18n:col_interval",
+            "Tooltip": "i18n:col_interval_tooltip",
+            "Width": 70,
             "Type": "text"
           },
           {
             "Key": "maxItems",
-            "Label": "Max Items",
-            "Tooltip": "Maximum number of items to display",
-            "Width": 100,
+            "Label": "i18n:col_max_items",
+            "Tooltip": "i18n:col_max_items_tooltip",
+            "Width": 80,
             "Type": "text"
           }
         ]
       }
     }
-  ]
+  ],
+  "I18n": {
+    "en_US": {
+      "name": "RSS Reader",
+      "description": "Read RSS feeds",
+      "lifecycle_reason": "Periodically check and refresh subscribed RSS feeds",
+      "network_permission_reason": "Fetch subscribed RSS/Atom feeds",
+      "primary_action": "Primary Action",
+      "open_in_browser": "Open in browser",
+      "mark_as_read": "Mark as read",
+      "feeds_title": "RSS Feeds",
+      "col_title": "Title",
+      "col_title_tooltip": "Feed title",
+      "col_url": "URL",
+      "col_url_tooltip": "RSS feed URL",
+      "col_interval": "Interval",
+      "col_interval_tooltip": "Refresh interval in minutes",
+      "col_max_items": "Max Items",
+      "col_max_items_tooltip": "Maximum number of items to display",
+      "action_open": "Open",
+      "action_mark_read": "Mark as read",
+      "action_mark_all_feed": "Mark all in {title} as read",
+      "action_mark_all": "Mark all as read",
+      "action_refresh": "Refresh now",
+      "group_unread": "Unread",
+      "group_read": "Read",
+      "network_permission_needed": "Network permission required for RSS feeds",
+      "grant_network_permission": "Grant permission & refresh"
+    },
+    "zh_CN": {
+      "name": "RSS 阅读器",
+      "description": "订阅并阅读 RSS 内容",
+      "lifecycle_reason": "定时检查并刷新已订阅的 RSS 源",
+      "network_permission_reason": "拉取已订阅的 RSS/Atom 订阅源",
+      "primary_action": "主操作",
+      "open_in_browser": "在浏览器中打开",
+      "mark_as_read": "标记为已读",
+      "feeds_title": "RSS 订阅源",
+      "col_title": "标题",
+      "col_title_tooltip": "订阅源标题",
+      "col_url": "URL",
+      "col_url_tooltip": "RSS 订阅地址",
+      "col_interval": "刷新间隔",
+      "col_interval_tooltip": "刷新间隔（分钟）",
+      "col_max_items": "最大条数",
+      "col_max_items_tooltip": "最多显示的条目数量",
+      "action_open": "打开",
+      "action_mark_read": "标记为已读",
+      "action_mark_all_feed": "将 {title} 全部标为已读",
+      "action_mark_all": "全部标为已读",
+      "action_refresh": "立即刷新",
+      "group_unread": "未读",
+      "group_read": "已读",
+      "network_permission_needed": "部分 RSS 订阅源需要网络访问授权",
+      "grant_network_permission": "授权并刷新"
+    }
+  }
 }

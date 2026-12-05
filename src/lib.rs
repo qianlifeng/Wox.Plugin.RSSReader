@@ -1,0 +1,500 @@
+mod feed;
+mod parser;
+
+use crate::feed::{
+    collect_visible_items, merge_fetched_items, parse_feeds_setting, trim_read_links, FeedConfig,
+    FeedItem, MAX_READ_LINKS,
+};
+use crate::parser::{extract_host_port, extract_origin, parse_feed};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+use wox_plugin::{
+    export_wox_plugin, Context, HttpFetchBatchOption, HttpFetchOption, InitParams,
+    ListNetworkPermissionsOption, NetworkPermissionRequestOption, OpenUrlOption, Query,
+    QueryResponse, QueryResult, QueryResultTail, ReadCacheOption, RefreshQueryParam,
+    SetSettingOption, WoxApi, WoxImage, WoxPlugin, WriteCacheOption,
+};
+
+const CACHE_ITEMS_KEY: &str = "feed_items.json";
+const CACHE_SYNC_KEY: &str = "sync_state.json";
+const SETTING_READ_LINKS: &str = "readLinks";
+const SETTING_LEGACY_ITEMS: &str = "feedItems";
+
+#[derive(Default)]
+struct PluginState {
+    feeds: Vec<FeedConfig>,
+    primary_action: String,
+    items: Vec<FeedItem>,
+    read_links: Vec<String>,
+    last_sync_by_url: HashMap<String, i64>,
+    blocked_redirect_hosts: HashSet<String>,
+}
+
+static STATE: OnceLock<Mutex<PluginState>> = OnceLock::new();
+
+fn state() -> &'static Mutex<PluginState> {
+    STATE.get_or_init(|| Mutex::new(PluginState::default()))
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn allowed_host_set(ctx: &Context, api: &WoxApi) -> HashSet<String> {
+    let res = api.list_network_permissions(ctx, ListNetworkPermissionsOption::default());
+    res.manifest_hosts
+        .into_iter()
+        .chain(res.granted_hosts)
+        .map(|h| h.to_ascii_lowercase())
+        .collect()
+}
+
+fn ungranted_hosts(
+    feeds: &[FeedConfig],
+    allowed: &HashSet<String>,
+    blocked_redirects: &HashSet<String>,
+) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for feed in feeds {
+        if let Some(host) = extract_host_port(&feed.url) {
+            if !allowed.contains(&host) && seen.insert(host.clone()) {
+                out.push(host);
+            }
+        }
+    }
+    for host in blocked_redirects {
+        let lower = host.to_ascii_lowercase();
+        if !allowed.contains(&lower) && seen.insert(lower.clone()) {
+            out.push(lower);
+        }
+    }
+    out
+}
+
+fn sync_feeds_subset(ctx: &Context, api: &WoxApi, target_feeds: &[FeedConfig]) {
+    if target_feeds.is_empty() {
+        return;
+    }
+    let requests: Vec<HttpFetchOption> = target_feeds
+        .iter()
+        .map(|f| HttpFetchOption::new(&f.url).timeout_ms(10_000))
+        .collect();
+    let batch = api.http_fetch_batch(ctx, HttpFetchBatchOption::new(requests).max_concurrency(4));
+    let now = now_unix();
+
+    let (items_json, sync_json) = {
+        let mut st = state().lock().unwrap();
+        let read_set: HashSet<String> = st.read_links.iter().cloned().collect();
+        for (idx, feed) in target_feeds.iter().enumerate() {
+            let Some(resp) = batch.results.get(idx) else {
+                continue;
+            };
+            if !resp.blocked_host.is_empty() {
+                st.blocked_redirect_hosts
+                    .insert(resp.blocked_host.to_ascii_lowercase());
+                continue;
+            }
+            if !resp.success || resp.status_code < 200 || resp.status_code >= 300 {
+                continue;
+            }
+            if let Some(host) = extract_host_port(&feed.url) {
+                st.blocked_redirect_hosts.remove(&host);
+            }
+            let parsed = parse_feed(&resp.body, now);
+            st.items = merge_fetched_items(&st.items, &feed.url, parsed, &read_set);
+            st.last_sync_by_url.insert(feed.url.clone(), now);
+        }
+        let items_json = serde_json::to_string(&st.items).unwrap_or_default();
+        let sync_json = serde_json::to_string(&st.last_sync_by_url).unwrap_or_default();
+        (items_json, sync_json)
+    };
+
+    if !items_json.is_empty() {
+        let _ = api.write_cache(ctx, WriteCacheOption::new(CACHE_ITEMS_KEY, items_json));
+    }
+    if !sync_json.is_empty() {
+        let _ = api.write_cache(ctx, WriteCacheOption::new(CACHE_SYNC_KEY, sync_json));
+    }
+}
+
+fn persist_read_links(ctx: &Context, api: &WoxApi, links: &[String]) {
+    if let Ok(json) = serde_json::to_string(links) {
+        let _ = api.set_setting(ctx, SetSettingOption::new(SETTING_READ_LINKS, json));
+    }
+}
+
+fn persist_cached_items(ctx: &Context, api: &WoxApi, items: &[FeedItem]) {
+    if let Ok(json) = serde_json::to_string(items) {
+        let _ = api.write_cache(ctx, WriteCacheOption::new(CACHE_ITEMS_KEY, json));
+    }
+}
+
+fn mark_link_as_read(ctx: &Context, api: &WoxApi, link: &str) {
+    let (changed, items_snapshot, read_snapshot) = {
+        let mut st = state().lock().unwrap();
+        let mut changed = false;
+        for item in &mut st.items {
+            if item.link == link && !item.is_read {
+                item.is_read = true;
+                changed = true;
+            }
+        }
+        if !st.read_links.iter().any(|l| l == link) {
+            st.read_links.push(link.to_string());
+            trim_read_links(&mut st.read_links, MAX_READ_LINKS);
+            changed = true;
+        }
+        (changed, st.items.clone(), st.read_links.clone())
+    };
+    if changed {
+        persist_read_links(ctx, api, &read_snapshot);
+        persist_cached_items(ctx, api, &items_snapshot);
+    }
+}
+
+fn mark_feed_as_read(ctx: &Context, api: &WoxApi, feed_url: Option<&str>) {
+    let (changed, items_snapshot, read_snapshot) = {
+        let mut st = state().lock().unwrap();
+        let mut changed = false;
+        let mut newly_read = Vec::new();
+        for item in &mut st.items {
+            let matches = feed_url.map(|u| item.feed_url == u).unwrap_or(true);
+            if matches && !item.is_read {
+                item.is_read = true;
+                newly_read.push(item.link.clone());
+                changed = true;
+            }
+        }
+        for link in newly_read {
+            if !st.read_links.iter().any(|l| l == &link) {
+                st.read_links.push(link);
+            }
+        }
+        trim_read_links(&mut st.read_links, MAX_READ_LINKS);
+        (changed, st.items.clone(), st.read_links.clone())
+    };
+    if changed {
+        persist_read_links(ctx, api, &read_snapshot);
+        persist_cached_items(ctx, api, &items_snapshot);
+    }
+}
+
+fn request_and_sync_feeds(
+    ctx: &Context,
+    api: &WoxApi,
+    feeds: &[FeedConfig],
+    blocked_redirects: &HashSet<String>,
+) {
+    let allowed = allowed_host_set(ctx, api);
+    let pending = ungranted_hosts(feeds, &allowed, blocked_redirects);
+    let mut final_allowed = allowed;
+    if !pending.is_empty() {
+        let reason = api.get_translation(ctx, "network_permission_reason");
+        let req = NetworkPermissionRequestOption::new(pending).with_reason(reason);
+        let res = api.request_network_permission(ctx, req);
+        for h in res.granted_hosts {
+            final_allowed.insert(h.to_ascii_lowercase());
+        }
+    }
+    let allowed_feeds: Vec<FeedConfig> = feeds
+        .iter()
+        .filter(|f| {
+            extract_host_port(&f.url)
+                .map(|h| final_allowed.contains(&h))
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+    sync_feeds_subset(ctx, api, &allowed_feeds);
+}
+
+#[derive(Default)]
+pub struct RssReaderPlugin;
+
+impl WoxPlugin for RssReaderPlugin {
+    fn init(&mut self, ctx: &Context, api: &WoxApi, _params: InitParams) -> Result<(), String> {
+        let feeds_raw = api.get_setting(ctx, "feeds");
+        let feeds = parse_feeds_setting(&feeds_raw);
+        let primary_action = {
+            let v = api.get_setting(ctx, "primaryAction");
+            if v.is_empty() {
+                "open".to_string()
+            } else {
+                v
+            }
+        };
+
+        let mut read_links: Vec<String> = {
+            let raw = api.get_setting(ctx, SETTING_READ_LINKS);
+            serde_json::from_str(&raw).unwrap_or_default()
+        };
+
+        let mut items: Vec<FeedItem> = {
+            let cache = api.read_cache(ctx, ReadCacheOption::new(CACHE_ITEMS_KEY));
+            if cache.success && cache.found && !cache.data.is_empty() {
+                serde_json::from_str(&cache.data).unwrap_or_default()
+            } else {
+                let legacy = api.get_setting(ctx, SETTING_LEGACY_ITEMS);
+                serde_json::from_str(&legacy).unwrap_or_default()
+            }
+        };
+        if read_links.is_empty() && !items.is_empty() {
+            for item in &items {
+                if item.is_read && !read_links.iter().any(|l| l == &item.link) {
+                    read_links.push(item.link.clone());
+                }
+            }
+            trim_read_links(&mut read_links, MAX_READ_LINKS);
+        } else if !read_links.is_empty() {
+            let read_set: HashSet<&str> = read_links.iter().map(String::as_str).collect();
+            for item in &mut items {
+                if read_set.contains(item.link.as_str()) {
+                    item.is_read = true;
+                }
+            }
+        }
+
+        let last_sync_by_url: HashMap<String, i64> = {
+            let cache = api.read_cache(ctx, ReadCacheOption::new(CACHE_SYNC_KEY));
+            if cache.success && cache.found && !cache.data.is_empty() {
+                serde_json::from_str(&cache.data).unwrap_or_default()
+            } else {
+                HashMap::new()
+            }
+        };
+
+        {
+            let mut st = state().lock().unwrap();
+            st.feeds = feeds;
+            st.primary_action = primary_action;
+            st.items = items;
+            st.read_links = read_links;
+            st.last_sync_by_url = last_sync_by_url;
+        }
+
+        api.on_setting_changed(ctx, |cb_ctx, cb_api, key, value| {
+            if key == "primaryAction" {
+                let mut st = state().lock().unwrap();
+                st.primary_action = if value.is_empty() {
+                    "open".into()
+                } else {
+                    value
+                };
+                return;
+            }
+            if key == "feeds" {
+                let new_feeds = parse_feeds_setting(&value);
+                let blocked = {
+                    let mut st = state().lock().unwrap();
+                    st.feeds = new_feeds.clone();
+                    st.blocked_redirect_hosts.clear();
+                    st.blocked_redirect_hosts.clone()
+                };
+                request_and_sync_feeds(cb_ctx, cb_api, &new_feeds, &blocked);
+            }
+        });
+
+        Ok(())
+    }
+
+    fn query(&mut self, ctx: &Context, api: &WoxApi, query: Query) -> Result<QueryResponse, String> {
+        let (feeds, primary_action, items, blocked_redirects) = {
+            let st = state().lock().unwrap();
+            (
+                st.feeds.clone(),
+                st.primary_action.clone(),
+                st.items.clone(),
+                st.blocked_redirect_hosts.clone(),
+            )
+        };
+
+        let allowed = allowed_host_set(ctx, api);
+        let missing_hosts = ungranted_hosts(&feeds, &allowed, &blocked_redirects);
+
+        let mut results = Vec::new();
+        if query.search.trim().is_empty() && !missing_hosts.is_empty() {
+            let feeds_for_grant = feeds.clone();
+            let blocked_for_grant = blocked_redirects.clone();
+            let grant_action = api.action(
+                ctx,
+                api.get_translation(ctx, "grant_network_permission"),
+                move |act_ctx, act_api, _| {
+                    request_and_sync_feeds(act_ctx, act_api, &feeds_for_grant, &blocked_for_grant);
+                    act_api.refresh_query(
+                        act_ctx,
+                        RefreshQueryParam::default().preserve_selected_index(false),
+                    );
+                },
+            );
+            let prompt = QueryResult::new(api.get_translation(ctx, "network_permission_needed"))
+                .with_id("rss-network-permission")
+                .with_subtitle(missing_hosts.join(", "))
+                .with_icon(WoxImage::relative_path("images/app.png"))
+                .with_score(i64::MAX / 2)
+                .with_actions(vec![grant_action]);
+            results.push(prompt);
+        }
+
+        let visible = collect_visible_items(&items, &feeds, &query.search);
+        let unread_count = visible.iter().filter(|v| !v.item.is_read).count();
+        let read_count = visible.len() - unread_count;
+        let unread_label = api.get_translation(ctx, "group_unread");
+        let read_label = api.get_translation(ctx, "group_read");
+        let open_label = api.get_translation(ctx, "action_open");
+        let mark_read_label = api.get_translation(ctx, "action_mark_read");
+        let mark_all_feed_tpl = api.get_translation(ctx, "action_mark_all_feed");
+        let mark_all_label = api.get_translation(ctx, "action_mark_all");
+        let refresh_label = api.get_translation(ctx, "action_refresh");
+        let secondary_hotkey = if cfg!(target_os = "macos") {
+            "Cmd+Enter"
+        } else {
+            "Ctrl+Enter"
+        };
+
+        for (idx, entry) in visible.into_iter().enumerate() {
+            let item = entry.item;
+            let feed = entry.feed;
+            let link = item.link.clone();
+            let link_for_open = link.clone();
+            let link_for_mark = link.clone();
+            let feed_url = feed.url.clone();
+            let feeds_for_refresh = feeds.clone();
+            let blocked_for_refresh = blocked_redirects.clone();
+
+            let icon = extract_origin(&item.link)
+                .map(|origin| {
+                    WoxImage::url(format!(
+                        "https://t1.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url={origin}&size=32"
+                    ))
+                })
+                .unwrap_or_else(|| WoxImage::relative_path("images/app.png"));
+
+            let mut open_action = api.action(ctx, open_label.clone(), move |act_ctx, act_api, _| {
+                let _ = act_api.open_url(act_ctx, OpenUrlOption::new(&link_for_open));
+                mark_link_as_read(act_ctx, act_api, &link_for_open);
+                act_api.refresh_query(
+                    act_ctx,
+                    RefreshQueryParam::default().preserve_selected_index(true),
+                );
+            });
+            open_action.is_default = primary_action != "mark";
+            open_action.hotkey = if open_action.is_default {
+                "Enter".into()
+            } else {
+                secondary_hotkey.into()
+            };
+
+            let mut mark_action =
+                api.action(ctx, mark_read_label.clone(), move |act_ctx, act_api, _| {
+                    mark_link_as_read(act_ctx, act_api, &link_for_mark);
+                    act_api.refresh_query(
+                        act_ctx,
+                        RefreshQueryParam::default().preserve_selected_index(true),
+                    );
+                });
+            mark_action.prevent_hide_after_action = true;
+            mark_action.is_default = primary_action == "mark";
+            mark_action.hotkey = if mark_action.is_default {
+                "Enter".into()
+            } else {
+                secondary_hotkey.into()
+            };
+
+            let mut mark_feed_action = api.action(
+                ctx,
+                mark_all_feed_tpl.replace("{title}", &feed.title),
+                move |act_ctx, act_api, _| {
+                    mark_feed_as_read(act_ctx, act_api, Some(&feed_url));
+                    act_api.refresh_query(
+                        act_ctx,
+                        RefreshQueryParam::default().preserve_selected_index(true),
+                    );
+                },
+            );
+            mark_feed_action.prevent_hide_after_action = true;
+
+            let mut mark_all_action =
+                api.action(ctx, mark_all_label.clone(), move |act_ctx, act_api, _| {
+                    mark_feed_as_read(act_ctx, act_api, None);
+                    act_api.refresh_query(
+                        act_ctx,
+                        RefreshQueryParam::default().preserve_selected_index(true),
+                    );
+                });
+            mark_all_action.prevent_hide_after_action = true;
+
+            let mut refresh_action =
+                api.action(ctx, refresh_label.clone(), move |act_ctx, act_api, _| {
+                    request_and_sync_feeds(act_ctx, act_api, &feeds_for_refresh, &blocked_for_refresh);
+                    act_api.refresh_query(
+                        act_ctx,
+                        RefreshQueryParam::default().preserve_selected_index(true),
+                    );
+                });
+            refresh_action.prevent_hide_after_action = true;
+
+            let (group, group_score) = if item.is_read {
+                (format!("{read_label} ({read_count})"), 0)
+            } else {
+                (format!("{unread_label} ({unread_count})"), 10)
+            };
+
+            let r = QueryResult::new(&item.title)
+                .with_id(format!("rss-{idx}"))
+                .with_subtitle(&item.date)
+                .with_icon(icon)
+                .with_score(item.timestamp)
+                .with_group(group, group_score)
+                .with_tails(vec![QueryResultTail::text(feed.title.clone())])
+                .with_actions(vec![
+                    open_action,
+                    mark_action,
+                    mark_feed_action,
+                    mark_all_action,
+                    refresh_action,
+                ]);
+            results.push(r);
+        }
+
+        Ok(QueryResponse::from_results(results))
+    }
+
+    fn on_scheduled(&mut self, ctx: &Context, api: &WoxApi, handler: &str) -> Result<(), String> {
+        if handler != "sync_feeds" {
+            return Ok(());
+        }
+        let now = now_unix();
+        let (feeds, last_sync) = {
+            let st = state().lock().unwrap();
+            (st.feeds.clone(), st.last_sync_by_url.clone())
+        };
+        if feeds.is_empty() {
+            return Ok(());
+        }
+        let allowed = allowed_host_set(ctx, api);
+        let due_feeds: Vec<FeedConfig> = feeds
+            .into_iter()
+            .filter(|f| {
+                let host_allowed = extract_host_port(&f.url)
+                    .map(|h| allowed.contains(&h))
+                    .unwrap_or(false);
+                if !host_allowed {
+                    return false;
+                }
+                let interval_secs = f.effective_refresh_minutes() * 60;
+                let last = last_sync.get(&f.url).copied().unwrap_or(0);
+                now - last >= interval_secs
+            })
+            .collect();
+        // Background scheduled runs never prompt for permissions; ungranted hosts wait for user action.
+        sync_feeds_subset(ctx, api, &due_feeds);
+        Ok(())
+    }
+}
+
+export_wox_plugin!(RssReaderPlugin);
