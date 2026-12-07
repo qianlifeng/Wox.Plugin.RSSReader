@@ -1,7 +1,7 @@
 WASM_TARGET = wasm32-wasip1
 WASM_OUT = target/$(WASM_TARGET)/release/wox_plugin_rss_reader.wasm
 DIST_DIR = dist
-PACKAGE = wox-plugin-rss-reader.wox
+PACKAGE = wox.plugin.rssreader.wox
 
 .PHONY: test build package clean
 
@@ -19,6 +19,7 @@ build:
 package: build
 	rm -f $(PACKAGE)
 	cd $(DIST_DIR) && zip -r ../$(PACKAGE) .
+	rm -rf $(DIST_DIR)
 
 clean:
 	rm -rf $(DIST_DIR) target $(PACKAGE)
