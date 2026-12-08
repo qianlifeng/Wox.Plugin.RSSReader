@@ -11,9 +11,10 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use wox_plugin::{
     export_wox_plugin, Context, HttpFetchBatchOption, HttpFetchOption, InitParams,
-    ListNetworkPermissionsOption, NetworkPermissionRequestOption, OpenUrlOption, Query,
-    QueryResponse, QueryResult, QueryResultTail, ReadCacheOption, RefreshQueryParam,
-    SetSettingOption, WoxApi, WoxImage, WoxPlugin, WriteCacheOption,
+    ListNetworkPermissionsOption, NetworkPermissionRequestOption, OpenUrlOption, PluginResult,
+    Query, QueryResponse, QueryResult, QueryResultRestore, QueryResultTail, ReadCacheOption,
+    RefreshQueryParam, RestoreQueryResultRequest, SetSettingOption, WoxApi, WoxImage, WoxPlugin,
+    WriteCacheOption,
 };
 
 const CACHE_ITEMS_KEY: &str = "feed_items.json";
@@ -213,6 +214,169 @@ fn request_and_sync_feeds(
     sync_feeds_subset(ctx, api, &allowed_feeds);
 }
 
+struct ArticleRenderContext<'a> {
+    primary_action: &'a str,
+    feeds: &'a [FeedConfig],
+    blocked_redirects: &'a HashSet<String>,
+    open_label: String,
+    mark_read_label: String,
+    mark_all_feed_tpl: String,
+    mark_all_label: String,
+    refresh_label: String,
+    secondary_hotkey: &'static str,
+}
+
+impl<'a> ArticleRenderContext<'a> {
+    fn new(
+        ctx: &Context,
+        api: &WoxApi,
+        primary_action: &'a str,
+        feeds: &'a [FeedConfig],
+        blocked_redirects: &'a HashSet<String>,
+    ) -> Self {
+        let secondary_hotkey = if cfg!(target_os = "macos") {
+            "Cmd+Enter"
+        } else {
+            "Ctrl+Enter"
+        };
+        Self {
+            primary_action,
+            feeds,
+            blocked_redirects,
+            open_label: api.get_translation(ctx, "action_open"),
+            mark_read_label: api.get_translation(ctx, "action_mark_read"),
+            mark_all_feed_tpl: api.get_translation(ctx, "action_mark_all_feed"),
+            mark_all_label: api.get_translation(ctx, "action_mark_all"),
+            refresh_label: api.get_translation(ctx, "action_refresh"),
+            secondary_hotkey,
+        }
+    }
+}
+
+fn build_article_result(
+    ctx: &Context,
+    api: &WoxApi,
+    rctx: &ArticleRenderContext<'_>,
+    item: &FeedItem,
+    feed: &FeedConfig,
+    group: Option<(String, i64)>,
+) -> QueryResult {
+    let link = item.link.clone();
+    let link_for_open = link.clone();
+    let link_for_mark = link.clone();
+    let feed_url = feed.url.clone();
+    let feeds_for_refresh = rctx.feeds.to_vec();
+    let blocked_for_refresh = rctx.blocked_redirects.clone();
+
+    let icon = extract_origin(&item.link)
+        .map(|origin| {
+            WoxImage::url(format!(
+                "https://t1.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url={origin}&size=32"
+            ))
+        })
+        .unwrap_or_else(|| WoxImage::relative_path("images/app.png"));
+
+    let mut open_action = api.action(ctx, rctx.open_label.clone(), move |act_ctx, act_api, _| {
+        let _ = act_api.open_url(act_ctx, OpenUrlOption::new(&link_for_open));
+        mark_link_as_read(act_ctx, act_api, &link_for_open);
+        act_api.refresh_query(
+            act_ctx,
+            RefreshQueryParam::default().preserve_selected_index(true),
+        );
+    });
+    open_action.is_default = rctx.primary_action != "mark";
+    open_action.hotkey = if open_action.is_default {
+        "Enter".into()
+    } else {
+        rctx.secondary_hotkey.into()
+    };
+
+    let mut mark_action = api.action(
+        ctx,
+        rctx.mark_read_label.clone(),
+        move |act_ctx, act_api, _| {
+            mark_link_as_read(act_ctx, act_api, &link_for_mark);
+            act_api.refresh_query(
+                act_ctx,
+                RefreshQueryParam::default().preserve_selected_index(true),
+            );
+        },
+    );
+    mark_action.prevent_hide_after_action = true;
+    mark_action.is_default = rctx.primary_action == "mark";
+    mark_action.hotkey = if mark_action.is_default {
+        "Enter".into()
+    } else {
+        rctx.secondary_hotkey.into()
+    };
+
+    let mut mark_feed_action = api.action(
+        ctx,
+        rctx.mark_all_feed_tpl.replace("{title}", &feed.title),
+        move |act_ctx, act_api, _| {
+            mark_feed_as_read(act_ctx, act_api, Some(&feed_url));
+            act_api.refresh_query(
+                act_ctx,
+                RefreshQueryParam::default().preserve_selected_index(true),
+            );
+        },
+    );
+    mark_feed_action.prevent_hide_after_action = true;
+
+    let mut mark_all_action = api.action(
+        ctx,
+        rctx.mark_all_label.clone(),
+        move |act_ctx, act_api, _| {
+            mark_feed_as_read(act_ctx, act_api, None);
+            act_api.refresh_query(
+                act_ctx,
+                RefreshQueryParam::default().preserve_selected_index(true),
+            );
+        },
+    );
+    mark_all_action.prevent_hide_after_action = true;
+
+    let mut refresh_action = api.action(
+        ctx,
+        rctx.refresh_label.clone(),
+        move |act_ctx, act_api, _| {
+            request_and_sync_feeds(act_ctx, act_api, &feeds_for_refresh, &blocked_for_refresh);
+            act_api.refresh_query(
+                act_ctx,
+                RefreshQueryParam::default().preserve_selected_index(true),
+            );
+        },
+    );
+    refresh_action.prevent_hide_after_action = true;
+
+    let restore_data = HashMap::from([
+        ("link".to_string(), item.link.clone()),
+        ("feedUrl".to_string(), item.feed_url.clone()),
+    ]);
+
+    let mut result = QueryResult::new(&item.title)
+        .with_id(format!("rss:{}", item.link))
+        .with_identity_key(format!("rss:item:{}", item.link))
+        .with_restore(QueryResultRestore::new().with_data(restore_data))
+        .with_subtitle(&item.date)
+        .with_icon(icon)
+        .with_score(item.timestamp)
+        .with_tails(vec![QueryResultTail::text(feed.title.clone())])
+        .with_actions(vec![
+            open_action,
+            mark_action,
+            mark_feed_action,
+            mark_all_action,
+            refresh_action,
+        ]);
+
+    if let Some((group_name, group_score)) = group {
+        result = result.with_group(group_name, group_score);
+    }
+
+    result
+}
+
 #[derive(Default)]
 pub struct RssReaderPlugin;
 
@@ -345,123 +509,63 @@ impl WoxPlugin for RssReaderPlugin {
         let read_count = visible.len() - unread_count;
         let unread_label = api.get_translation(ctx, "group_unread");
         let read_label = api.get_translation(ctx, "group_read");
-        let open_label = api.get_translation(ctx, "action_open");
-        let mark_read_label = api.get_translation(ctx, "action_mark_read");
-        let mark_all_feed_tpl = api.get_translation(ctx, "action_mark_all_feed");
-        let mark_all_label = api.get_translation(ctx, "action_mark_all");
-        let refresh_label = api.get_translation(ctx, "action_refresh");
-        let secondary_hotkey = if cfg!(target_os = "macos") {
-            "Cmd+Enter"
-        } else {
-            "Ctrl+Enter"
-        };
+        let rctx = ArticleRenderContext::new(ctx, api, &primary_action, &feeds, &blocked_redirects);
 
-        for (idx, entry) in visible.into_iter().enumerate() {
-            let item = entry.item;
-            let feed = entry.feed;
-            let link = item.link.clone();
-            let link_for_open = link.clone();
-            let link_for_mark = link.clone();
-            let feed_url = feed.url.clone();
-            let feeds_for_refresh = feeds.clone();
-            let blocked_for_refresh = blocked_redirects.clone();
-
-            let icon = extract_origin(&item.link)
-                .map(|origin| {
-                    WoxImage::url(format!(
-                        "https://t1.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url={origin}&size=32"
-                    ))
-                })
-                .unwrap_or_else(|| WoxImage::relative_path("images/app.png"));
-
-            let mut open_action = api.action(ctx, open_label.clone(), move |act_ctx, act_api, _| {
-                let _ = act_api.open_url(act_ctx, OpenUrlOption::new(&link_for_open));
-                mark_link_as_read(act_ctx, act_api, &link_for_open);
-                act_api.refresh_query(
-                    act_ctx,
-                    RefreshQueryParam::default().preserve_selected_index(true),
-                );
-            });
-            open_action.is_default = primary_action != "mark";
-            open_action.hotkey = if open_action.is_default {
-                "Enter".into()
-            } else {
-                secondary_hotkey.into()
-            };
-
-            let mut mark_action =
-                api.action(ctx, mark_read_label.clone(), move |act_ctx, act_api, _| {
-                    mark_link_as_read(act_ctx, act_api, &link_for_mark);
-                    act_api.refresh_query(
-                        act_ctx,
-                        RefreshQueryParam::default().preserve_selected_index(true),
-                    );
-                });
-            mark_action.prevent_hide_after_action = true;
-            mark_action.is_default = primary_action == "mark";
-            mark_action.hotkey = if mark_action.is_default {
-                "Enter".into()
-            } else {
-                secondary_hotkey.into()
-            };
-
-            let mut mark_feed_action = api.action(
-                ctx,
-                mark_all_feed_tpl.replace("{title}", &feed.title),
-                move |act_ctx, act_api, _| {
-                    mark_feed_as_read(act_ctx, act_api, Some(&feed_url));
-                    act_api.refresh_query(
-                        act_ctx,
-                        RefreshQueryParam::default().preserve_selected_index(true),
-                    );
-                },
-            );
-            mark_feed_action.prevent_hide_after_action = true;
-
-            let mut mark_all_action =
-                api.action(ctx, mark_all_label.clone(), move |act_ctx, act_api, _| {
-                    mark_feed_as_read(act_ctx, act_api, None);
-                    act_api.refresh_query(
-                        act_ctx,
-                        RefreshQueryParam::default().preserve_selected_index(true),
-                    );
-                });
-            mark_all_action.prevent_hide_after_action = true;
-
-            let mut refresh_action =
-                api.action(ctx, refresh_label.clone(), move |act_ctx, act_api, _| {
-                    request_and_sync_feeds(act_ctx, act_api, &feeds_for_refresh, &blocked_for_refresh);
-                    act_api.refresh_query(
-                        act_ctx,
-                        RefreshQueryParam::default().preserve_selected_index(true),
-                    );
-                });
-            refresh_action.prevent_hide_after_action = true;
-
-            let (group, group_score) = if item.is_read {
+        for entry in visible {
+            let group = if entry.item.is_read {
                 (format!("{read_label} ({read_count})"), 0)
             } else {
                 (format!("{unread_label} ({unread_count})"), 10)
             };
-
-            let r = QueryResult::new(&item.title)
-                .with_id(format!("rss-{idx}"))
-                .with_subtitle(&item.date)
-                .with_icon(icon)
-                .with_score(item.timestamp)
-                .with_group(group, group_score)
-                .with_tails(vec![QueryResultTail::text(feed.title.clone())])
-                .with_actions(vec![
-                    open_action,
-                    mark_action,
-                    mark_feed_action,
-                    mark_all_action,
-                    refresh_action,
-                ]);
-            results.push(r);
+            results.push(build_article_result(
+                ctx,
+                api,
+                &rctx,
+                entry.item,
+                entry.feed,
+                Some(group),
+            ));
         }
 
         Ok(QueryResponse::from_results(results))
+    }
+
+    fn restore_query_result(
+        &mut self,
+        ctx: &Context,
+        api: &WoxApi,
+        request: RestoreQueryResultRequest,
+    ) -> PluginResult<Option<QueryResult>> {
+        let link = request
+            .data
+            .get("link")
+            .map(|s| s.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| request.identity_key.strip_prefix("rss:item:"))
+            .unwrap_or("");
+        if link.is_empty() {
+            return Ok(None);
+        }
+
+        let (feeds, primary_action, items, blocked_redirects) = {
+            let st = state().lock().unwrap();
+            (
+                st.feeds.clone(),
+                st.primary_action.clone(),
+                st.items.clone(),
+                st.blocked_redirect_hosts.clone(),
+            )
+        };
+
+        let Some(item) = items.into_iter().find(|i| i.link == link) else {
+            return Ok(None);
+        };
+        let Some(feed) = feeds.iter().find(|f| f.url == item.feed_url).cloned() else {
+            return Ok(None);
+        };
+
+        let rctx = ArticleRenderContext::new(ctx, api, &primary_action, &feeds, &blocked_redirects);
+        Ok(Some(build_article_result(ctx, api, &rctx, &item, &feed, None)))
     }
 
     fn on_scheduled(&mut self, ctx: &Context, api: &WoxApi, handler: &str) -> Result<(), String> {
