@@ -1,5 +1,6 @@
 mod feed;
 mod parser;
+mod widget;
 
 use crate::feed::{
     collect_visible_items, merge_fetched_items, parse_feeds_setting, trim_read_links, FeedConfig,
@@ -381,6 +382,24 @@ fn build_article_result(
 pub struct RssReaderPlugin;
 
 impl WoxPlugin for RssReaderPlugin {
+    fn get_widget_snapshots(
+        &mut self,
+        ctx: &Context,
+        api: &WoxApi,
+        option: wox_plugin::GetWidgetSnapshotsOption,
+    ) -> PluginResult<wox_plugin::GetWidgetSnapshotsResult> {
+        widget::snapshots(ctx, api, option)
+    }
+
+    fn run_widget_action(
+        &mut self,
+        ctx: &Context,
+        api: &WoxApi,
+        option: wox_plugin::RunWidgetActionOption,
+    ) -> PluginResult<wox_plugin::RunWidgetActionResult> {
+        widget::widget_action(ctx, api, option)
+    }
+
     fn init(&mut self, ctx: &Context, api: &WoxApi, _params: InitParams) -> Result<(), String> {
         let feeds_raw = api.get_setting(ctx, "feeds");
         let feeds = parse_feeds_setting(&feeds_raw);
