@@ -14,7 +14,7 @@ build:
 	mkdir -p $(DIST_DIR)/images
 	cp $(WASM_OUT) $(DIST_DIR)/wox_plugin_rss_reader.wasm
 	cp plugin.json $(DIST_DIR)/plugin.json
-	cp images/app.png $(DIST_DIR)/images/app.png
+	cp images/app.svg $(DIST_DIR)/images/app.svg
 
 package: build
 	rm -f $(PACKAGE)

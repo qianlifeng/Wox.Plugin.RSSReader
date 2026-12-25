@@ -19,7 +19,7 @@
   "Runtime": "WASM",
   "Website": "https://github.com/qianlifeng/Wox.Plugin.RSSReader",
   "Entry": "wox_plugin_rss_reader.wasm",
-  "Icon": "relative:images/app.png",
+  "Icon": "relative:images/app.svg",
   "SupportedOS": ["windows", "linux", "darwin"],
   "SettingDefinitions": [
     {
@@ -84,7 +84,7 @@
       "Name": "i18n:widget_name",
       "Template": "list",
       "Title": "i18n:widget_name",
-      "TitleIcon": "relative:images/app.png",
+      "TitleIcon": "relative:images/app.svg",
       "RefreshIntervalSeconds": 60
     }
   ],

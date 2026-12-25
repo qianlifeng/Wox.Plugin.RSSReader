@@ -276,7 +276,7 @@ fn build_article_result(
                 "https://t1.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url={origin}&size=32"
             ))
         })
-        .unwrap_or_else(|| WoxImage::relative_path("images/app.png"));
+        .unwrap_or_else(|| WoxImage::relative_path("images/app.svg"));
 
     let mut open_action = api.action(ctx, rctx.open_label.clone(), move |act_ctx, act_api, _| {
         let _ = act_api.open_url(act_ctx, OpenUrlOption::new(&link_for_open));
@@ -530,7 +530,7 @@ impl WoxPlugin for RssReaderPlugin {
             let prompt = QueryResult::new(api.get_translation(ctx, "network_permission_needed"))
                 .with_id("rss-network-permission")
                 .with_subtitle(missing_hosts.join(", "))
-                .with_icon(WoxImage::relative_path("images/app.png"))
+                .with_icon(WoxImage::relative_path("images/app.svg"))
                 .with_score(i64::MAX / 2)
                 .with_actions(vec![grant_action]);
             results.push(prompt);
