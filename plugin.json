@@ -4,7 +4,7 @@
   "Name": "i18n:name",
   "Description": "i18n:description",
   "Author": "qianlifeng",
-  "Version": "1.1.0",
+  "Version": "1.1.1",
   "MinWoxVersion": "2.5.2",
   "Lifecycle": {
     "Mode": "scheduled",
