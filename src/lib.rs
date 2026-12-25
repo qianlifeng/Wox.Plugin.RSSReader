@@ -1,3 +1,4 @@
+mod action_icons;
 mod feed;
 mod parser;
 mod widget;
@@ -285,6 +286,7 @@ fn build_article_result(
             RefreshQueryParam::default().preserve_selected_index(true),
         );
     });
+    open_action.icon = WoxImage::svg(action_icons::OPEN);
     open_action.is_default = rctx.primary_action != "mark";
     open_action.hotkey = if open_action.is_default {
         "Enter".into()
@@ -303,6 +305,7 @@ fn build_article_result(
             );
         },
     );
+    mark_action.icon = WoxImage::svg(action_icons::MARK);
     mark_action.prevent_hide_after_action = true;
     mark_action.is_default = rctx.primary_action == "mark";
     mark_action.hotkey = if mark_action.is_default {
@@ -322,6 +325,7 @@ fn build_article_result(
             );
         },
     );
+    mark_feed_action.icon = WoxImage::svg(action_icons::MARK_FEED);
     mark_feed_action.prevent_hide_after_action = true;
 
     let mut mark_all_action = api.action(
@@ -335,6 +339,7 @@ fn build_article_result(
             );
         },
     );
+    mark_all_action.icon = WoxImage::svg(action_icons::MARK_ALL);
     mark_all_action.prevent_hide_after_action = true;
 
     let mut refresh_action = api.action(
@@ -348,6 +353,7 @@ fn build_article_result(
             );
         },
     );
+    refresh_action.icon = WoxImage::svg(action_icons::REFRESH);
     refresh_action.prevent_hide_after_action = true;
 
     let restore_data = HashMap::from([
@@ -503,17 +509,24 @@ impl WoxPlugin for RssReaderPlugin {
         if query.search.trim().is_empty() && !missing_hosts.is_empty() {
             let feeds_for_grant = feeds.clone();
             let blocked_for_grant = blocked_redirects.clone();
-            let grant_action = api.action(
-                ctx,
-                api.get_translation(ctx, "grant_network_permission"),
-                move |act_ctx, act_api, _| {
-                    request_and_sync_feeds(act_ctx, act_api, &feeds_for_grant, &blocked_for_grant);
-                    act_api.refresh_query(
-                        act_ctx,
-                        RefreshQueryParam::default().preserve_selected_index(false),
-                    );
-                },
-            );
+            let grant_action = api
+                .action(
+                    ctx,
+                    api.get_translation(ctx, "grant_network_permission"),
+                    move |act_ctx, act_api, _| {
+                        request_and_sync_feeds(
+                            act_ctx,
+                            act_api,
+                            &feeds_for_grant,
+                            &blocked_for_grant,
+                        );
+                        act_api.refresh_query(
+                            act_ctx,
+                            RefreshQueryParam::default().preserve_selected_index(false),
+                        );
+                    },
+                )
+                .with_icon(WoxImage::svg(action_icons::GRANT));
             let prompt = QueryResult::new(api.get_translation(ctx, "network_permission_needed"))
                 .with_id("rss-network-permission")
                 .with_subtitle(missing_hosts.join(", "))
