@@ -1,9 +1,8 @@
 use super::{collect_visible_items, mark_link_as_read, state, PluginState};
 use std::collections::HashSet;
 use wox_plugin::{
-    Context, GetWidgetSnapshotsOption, GetWidgetSnapshotsResult, OpenUrlOption, PluginResult,
-    RunWidgetActionOption, RunWidgetActionResult, WidgetAction, WidgetEmptyState, WidgetItem,
-    WidgetSnapshot, WoxApi,
+    Context, OpenUrlOption, PluginResult, RefreshOption, RefreshResult, RunWidgetActionOption,
+    RunWidgetActionResult, WidgetAction, WidgetEmptyState, WidgetItem, WidgetSnapshot, WoxApi,
 };
 
 const ID: &str = "unread-articles";
@@ -60,24 +59,32 @@ fn unread_card(state: &PluginState, open_label: &str) -> WidgetSnapshot {
     }
 }
 
-pub(super) fn snapshots(
-    ctx: &Context,
-    api: &WoxApi,
-    option: GetWidgetSnapshotsOption,
-) -> PluginResult<GetWidgetSnapshotsResult> {
+// Every surface reads the same unread list after any authorized feed sync.
+pub(super) fn snapshots(ctx: &Context, api: &WoxApi, mut option: RefreshOption) -> RefreshResult {
+    option.widgets.retain(|item| item.request.widget_id == ID);
+    if !option.scheduled && option.widgets.is_empty() {
+        return RefreshResult::default();
+    }
+    let mut instances = option
+        .widgets
+        .into_iter()
+        .chain(option.candidates)
+        .map(|item| item.request)
+        .filter(|req| req.widget_id == ID)
+        .peekable();
+    if instances.peek().is_none() {
+        return RefreshResult::default();
+    }
     let open = api.get_translation(ctx, "widget_open_article");
     let card = unread_card(&state().lock().unwrap(), &open);
-    Ok(GetWidgetSnapshotsResult {
-        snapshots: option
-            .instances
-            .into_iter()
-            .filter(|r| r.widget_id == ID)
-            .map(|r| WidgetSnapshot {
-                instance_id: r.instance_id,
+    RefreshResult {
+        snapshots: instances
+            .map(|req| WidgetSnapshot {
+                instance_id: req.instance_id,
                 ..card.clone()
             })
             .collect(),
-    })
+    }
 }
 
 pub(super) fn widget_action(

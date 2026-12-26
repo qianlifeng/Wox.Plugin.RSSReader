@@ -4,13 +4,13 @@
   "Name": "i18n:name",
   "Description": "i18n:description",
   "Author": "qianlifeng",
-  "Version": "1.1.2",
-  "MinWoxVersion": "2.5.2",
+  "Version": "1.1.3",
+  "MinWoxVersion": "2.5.5",
+  "Features": [{ "Name": "unifiedRefresh" }],
   "Lifecycle": {
     "Mode": "scheduled",
     "Reason": "i18n:lifecycle_reason",
-    "IntervalSeconds": 60,
-    "Handler": "sync_feeds"
+    "IntervalSeconds": 60
   },
   "Permissions": {
     "AllowCustomNetwork": true,

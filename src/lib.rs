@@ -79,6 +79,21 @@ fn ungranted_hosts(
     out
 }
 
+// A feed can appear in several subscriptions with different intervals.
+fn due_feeds(st: &PluginState, allowed: &HashSet<String>, now: i64) -> Vec<FeedConfig> {
+    let mut seen = HashSet::new();
+    st.feeds
+        .iter()
+        .filter(|feed| {
+            let last = st.last_sync_by_url.get(&feed.url).copied().unwrap_or(0);
+            now - last >= feed.effective_refresh_minutes() * 60
+                && extract_host_port(&feed.url).is_some_and(|host| allowed.contains(&host))
+                && seen.insert(feed.url.as_str())
+        })
+        .cloned()
+        .collect()
+}
+
 fn sync_feeds_subset(ctx: &Context, api: &WoxApi, target_feeds: &[FeedConfig]) {
     if target_feeds.is_empty() {
         return;
@@ -388,13 +403,19 @@ fn build_article_result(
 pub struct RssReaderPlugin;
 
 impl WoxPlugin for RssReaderPlugin {
-    fn get_widget_snapshots(
+    fn refresh(
         &mut self,
         ctx: &Context,
         api: &WoxApi,
-        option: wox_plugin::GetWidgetSnapshotsOption,
-    ) -> PluginResult<wox_plugin::GetWidgetSnapshotsResult> {
-        widget::snapshots(ctx, api, option)
+        option: wox_plugin::RefreshOption,
+    ) -> PluginResult<wox_plugin::RefreshResult> {
+        if option.scheduled {
+            // Background sync never prompts for ungranted hosts.
+            let allowed = allowed_host_set(ctx, api);
+            let feeds = due_feeds(&state().lock().unwrap(), &allowed, now_unix());
+            sync_feeds_subset(ctx, api, &feeds);
+        }
+        Ok(widget::snapshots(ctx, api, option))
     }
 
     fn run_widget_action(
@@ -491,7 +512,12 @@ impl WoxPlugin for RssReaderPlugin {
         Ok(())
     }
 
-    fn query(&mut self, ctx: &Context, api: &WoxApi, query: Query) -> Result<QueryResponse, String> {
+    fn query(
+        &mut self,
+        ctx: &Context,
+        api: &WoxApi,
+        query: Query,
+    ) -> Result<QueryResponse, String> {
         let (feeds, primary_action, items, blocked_redirects) = {
             let st = state().lock().unwrap();
             (
@@ -597,40 +623,36 @@ impl WoxPlugin for RssReaderPlugin {
         };
 
         let rctx = ArticleRenderContext::new(ctx, api, &primary_action, &feeds, &blocked_redirects);
-        Ok(Some(build_article_result(ctx, api, &rctx, &item, &feed, None)))
-    }
-
-    fn on_scheduled(&mut self, ctx: &Context, api: &WoxApi, handler: &str) -> Result<(), String> {
-        if handler != "sync_feeds" {
-            return Ok(());
-        }
-        let now = now_unix();
-        let (feeds, last_sync) = {
-            let st = state().lock().unwrap();
-            (st.feeds.clone(), st.last_sync_by_url.clone())
-        };
-        if feeds.is_empty() {
-            return Ok(());
-        }
-        let allowed = allowed_host_set(ctx, api);
-        let due_feeds: Vec<FeedConfig> = feeds
-            .into_iter()
-            .filter(|f| {
-                let host_allowed = extract_host_port(&f.url)
-                    .map(|h| allowed.contains(&h))
-                    .unwrap_or(false);
-                if !host_allowed {
-                    return false;
-                }
-                let interval_secs = f.effective_refresh_minutes() * 60;
-                let last = last_sync.get(&f.url).copied().unwrap_or(0);
-                now - last >= interval_secs
-            })
-            .collect();
-        // Background scheduled runs never prompt for permissions; ungranted hosts wait for user action.
-        sync_feeds_subset(ctx, api, &due_feeds);
-        Ok(())
+        Ok(Some(build_article_result(
+            ctx, api, &rctx, &item, &feed, None,
+        )))
     }
 }
 
 export_wox_plugin!(RssReaderPlugin);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scheduled_refresh_respects_grants_and_deduplicates_due_urls() {
+        let st = PluginState {
+            feeds: parse_feeds_setting(
+                r#"[
+                {"url":"https://example.com/news","refreshInterval":15},
+                {"url":"https://example.com/news","refreshInterval":5},
+                {"url":"https://example.com/news","refreshInterval":1},
+                {"url":"https://blocked.example/news","refreshInterval":1}
+            ]"#,
+            ),
+            last_sync_by_url: HashMap::from([("https://example.com/news".into(), 1000)]),
+            ..Default::default()
+        };
+        let allowed = HashSet::from(["example.com".into()]);
+        assert!(due_feeds(&st, &allowed, 1059).is_empty());
+        let feeds = due_feeds(&st, &allowed, 1300);
+        assert_eq!(feeds.len(), 1);
+        assert_eq!(feeds[0].url, "https://example.com/news");
+    }
+}
